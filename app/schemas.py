@@ -94,3 +94,38 @@ class ListOut(BaseModel):
     index_reads: int
     index_writes: int
     items: list[dict]
+
+
+class SyncBatchOut(BaseModel):
+    batch_id: int
+    status: Literal["pending", "confirmed"]
+    returned_from: Literal["new_batch", "pending_batch"] = Field(
+        description="new_batch=新生成；pending_batch=未确认批次重取/重启后原样返回"
+    )
+    limits: dict
+    marks_read: int = Field(description="本批实际读取的待处理变更标记数（≤64）")
+    prefixes_recomputed: int = Field(description="本批实际重算的确切前缀数（≤64）")
+    has_more: bool = Field(description="是否仍有待核对项")
+    announcements: list[dict] = Field(description="需要通告的前缀（邻居无此前缀，或 ASN/下一跳有变）")
+    withdrawals: list[dict] = Field(description="已确认前缀已无合格候选，需要撤回")
+    unchanged: list[dict] = Field(description="合格路由与已确认路由一致，无需动作")
+    idle: list[dict] = Field(description="无合格候选且邻居也无此前缀，无需动作")
+    entries: list[dict]
+    index_reads: int
+    index_writes: int
+
+
+class SyncConfirmOut(BaseModel):
+    batch_id: int
+    status: Literal["confirmed"]
+    applied_announcements: int
+    applied_withdrawals: int
+    index_reads: int
+    index_writes: int
+
+
+class NeighborRoutesOut(BaseModel):
+    count: int
+    index_reads: int
+    index_writes: int
+    items: list[dict]

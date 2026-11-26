@@ -201,9 +201,9 @@ def test_batch_roa_all_or_nothing_and_counts(client):
             {"id": 2, "prefix": "203.0.113.0/25", "asn": 65002, "max_len": 25},
         ],
     )
-    # 每条：1 次 id 点查（读）+ 2 个索引键写
+    # 每条 ROA：1 次 id 点查（读）+ roas 两个索引写（2）+ roa_events 一次写（1）
     assert ok["index_reads"] == 2
-    assert ok["index_writes"] == 4
+    assert ok["index_writes"] == 6
     assert ok["affected"] == 2
 
     # 第二批含冲突编号 2（在第 3 条预检时才撞到）与批内重复 9 → 整批回滚
@@ -236,9 +236,9 @@ def test_revoke_counts_and_missing_id_rollback(client):
         [{"id": 50, "prefix": "203.0.113.0/24", "asn": 65050, "max_len": 24}],
     )
     body = client.post("/roas/revoke", json={"ids": [50]}).json()
-    # 1 次 id 点查 + 2 个索引键写
+    # 1 次 id 点查 + roas 两个索引写（2）+ roa_events 一次写（1）
     assert body["index_reads"] == 1
-    assert body["index_writes"] == 2
+    assert body["index_writes"] == 3
 
     r = client.post("/roas/revoke", json={"ids": [50]})
     assert r.status_code == 409
@@ -329,7 +329,9 @@ def test_candidate_delete(client):
     add_candidate(client, "10.4.0.0/16", 1, 65200, "10.0.0.1", 10)
     r = client.delete("/candidates", params={"prefix": "10.4.0.0/16", "seq": 1})
     assert r.status_code == 200
-    assert r.json()["index_writes"] == 2  # 主键 + 选路复合索引
+    # 候选主键+选路索引（2）；dirty 标记录入时已存在（冲突不写）；
+    # 该前缀已无候选 → prefix_dir 目录项删除（1），共 3 次键写
+    assert r.json()["index_writes"] == 3
     r = client.delete("/candidates", params={"prefix": "10.4.0.0/16", "seq": 1})
     assert r.status_code == 409
     assert client.get("/lookup/10.4.0.1").json()["routed"] is False
@@ -337,6 +339,7 @@ def test_candidate_delete(client):
 
 def test_candidate_lifecycle_counts(client):
     body = add_candidate(client, "10.5.0.0/16", 1, 65300, "10.0.0.1", 10)
-    # 存在性点查 + 前缀计数 + 插入前再点查 = 3 次读；2 个索引键写
+    # 读：存在性点查 + 前缀计数 + 插入前再点查 = 3 次；
+    # 写：候选 2 个索引 + dirty 标记 1 + prefix_dir 登记 1 = 4 次
     assert body["index_reads"] == 3
-    assert body["index_writes"] == 2
+    assert body["index_writes"] == 4

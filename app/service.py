@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import rpki, store
+from . import rpki, store, sync
 from .counter import MAX_LOOKUP_PROBES, Counter
 from .errors import ConflictError
 from .rpki import ValidationError
@@ -34,10 +34,14 @@ def add_candidate(item: CandidateIn) -> dict:
             item.next_hop,
             item.preference,
         )
+        # 与候选写入同一事务：目录登记 + 前缀待核对标记
+        sync.mark_candidate_change(
+            conn, counter, network, prefix_len, "candidate_add"
+        )
     return {
         "status": "committed",
         "affected": 1,
-        "detail": f"候选已录入（前缀长度 {prefix_len}）",
+        "detail": f"候选已录入（前缀长度 {prefix_len}），已登记待同步核对",
         **counter.as_dict(),
     }
 
@@ -50,10 +54,14 @@ def delete_candidate(prefix: str, seq: int) -> dict:
         if not existed:
             # 未删到任何行：事务回滚，已发生的探测计数仍如实返回
             raise ConflictError(f"候选 {network}/{prefix_len} 编号 {seq} 不存在")
+        # 与候选删除同一事务：必要时移除目录项，并把前缀标脏等待重算
+        sync.mark_candidate_change(
+            conn, counter, network, prefix_len, "candidate_delete"
+        )
     return {
         "status": "committed",
         "affected": 1,
-        "detail": "候选已删除",
+        "detail": "候选已删除，对应前缀已登记待同步核对",
         **counter.as_dict(),
     }
 
@@ -78,10 +86,14 @@ def add_roas_batch(items: list[RoaIn]) -> dict:
     with store.transaction() as conn:
         for roa_id, network, prefix_len, asn, max_len in normalized:
             store.insert_roa(conn, counter, roa_id, network, prefix_len, asn, max_len)
+            # 只追加 ROA 事件，不读取 candidates 明细
+            sync.record_roa_event(
+                conn, counter, "add", roa_id, network, prefix_len, asn, max_len
+            )
     return {
         "status": "committed",
         "affected": len(normalized),
-        "detail": f"整批 {len(normalized)} 条授权已切换生效",
+        "detail": f"整批 {len(normalized)} 条授权已切换生效，并登记待同步事件",
         **counter.as_dict(),
     }
 
@@ -95,15 +107,25 @@ def revoke_roas(ids: list[int]) -> dict:
             if roa_id in seen:
                 raise ConflictError(f"撤销列表中编号 {roa_id} 重复")
             seen.add(roa_id)
-            if store.delete_roa(conn, counter, roa_id):
-                removed += 1
-            else:
-                # 编号不存在即整批失败、全部照旧
+            row = store.delete_roa(conn, counter, roa_id)
+            if row is None:
+                # 编号不存在即整批失败、全部照旧（事件随事务一并回滚）
                 raise ConflictError(f"授权编号 {roa_id} 不存在，整批撤销已回滚")
+            removed += 1
+            sync.record_roa_event(
+                conn,
+                counter,
+                "revoke",
+                row["id"],
+                row["prefix"],
+                row["prefix_len"],
+                row["asn"],
+                row["max_len"],
+            )
     return {
         "status": "committed",
         "affected": removed,
-        "detail": f"整批 {removed} 条授权已撤销",
+        "detail": f"整批 {removed} 条授权已撤销，并登记待同步事件",
         **counter.as_dict(),
     }
 

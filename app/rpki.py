@@ -36,6 +36,26 @@ def lpm_prefixes(ip: str) -> Iterator[tuple[str, int]]:
         yield str(net.network_address), length
 
 
+def prefix_to_int(network: str, prefix_len: int) -> int:
+    """规范化前缀网络地址的 32 位整数形式，用作同步表的数值键。"""
+    return int(ipaddress.IPv4Network((network, prefix_len), strict=False).network_address)
+
+
+def roa_cover_bounds(prefix: str, prefix_len: int, max_len: int) -> Iterator[tuple[int, int, int]]:
+    """ROA 可能覆盖的目录项范围：对每个候选长度 L ∈ [prefix_len, max_len]，
+    产出 (L, 起始网络地址整数, 结束网络地址整数)。
+
+    长度 L 下落在该区间内的目录前缀都被此 ROA 覆盖（含主机位包含关系）。
+    """
+    roa_net = ipaddress.IPv4Network((prefix, prefix_len), strict=False)
+    base = int(roa_net.network_address)
+    for length in range(prefix_len, max_len + 1):
+        step = 1 << (MAX_PREFIX_LEN - length)             # 长度 L 相邻子网的地址步长
+        subnets = 1 << (length - prefix_len)              # ROA 区间内 /L 子网个数
+        last = subnets - 1                                # 最后一个子网序号
+        yield length, base, base + last * step
+
+
 def is_covered(candidate_network: str, candidate_len: int, roa: Any) -> bool:
     """授权前缀是否覆盖候选前缀（含主机位包含关系与长度下界）。"""
     if candidate_len < roa["prefix_len"]:
